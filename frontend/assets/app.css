@@ -281,6 +281,66 @@ table.sb-table {
   color: #8a4b12;
 }
 
+.sb-badge-ok {
+  background: #e4f0e8;
+  border: 1px solid #9bc4a8;
+  color: #1e5631;
+}
+
+.sb-badge-danger {
+  background: #fde8e4;
+  border: 1px solid #e8a99a;
+  color: #8a2f1c;
+}
+
+.sb-gate-fieldset {
+  border: 1px dashed var(--sb-border);
+  border-radius: var(--sb-radius);
+  padding: 0.85rem 1rem 1rem;
+  margin: 0.25rem 0;
+  background: rgba(247, 243, 235, 0.7);
+}
+
+.sb-gate-fieldset legend {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--sb-ocean);
+  padding: 0 0.4rem;
+}
+
+.sb-gate-rule {
+  margin: 0 0 0.7rem;
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--sb-muted);
+}
+
+.sb-gate-status {
+  padding: 0.6rem 0.85rem;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  margin-top: 0.6rem;
+}
+
+.sb-gate-ok {
+  background: #e4f0e8;
+  border: 1px solid #9bc4a8;
+  color: #1e5631;
+}
+
+.sb-gate-err {
+  background: #fde8e4;
+  border: 1px solid #e8a99a;
+  color: #8a2f1c;
+}
+
+.sb-gate-warn {
+  background: #fce8d4;
+  border: 1px solid #e8c39a;
+  color: #8a4b12;
+}
+
 .sb-chain {
   margin: 1rem 0;
   padding: 0.85rem 1rem;

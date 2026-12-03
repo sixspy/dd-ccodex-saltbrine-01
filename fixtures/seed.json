@@ -33,6 +33,16 @@
       "recorder": "晒盐员·韩潮",
       "note": "",
       "created_at": "2025-11-29T05:40:00Z"
+    },
+    {
+      "pond_code": "NC-E1",
+      "tide_date": "2026-12-03",
+      "inflow_cubic": 640.0,
+      "salinity_start": 2.4,
+      "salinity_end": 3.6,
+      "recorder": "东门廊巡·铜锣",
+      "note": "东门结晶廊晨巡区段",
+      "created_at": "2026-12-03T05:50:00Z"
     }
   ],
   "evap_readings": [
@@ -57,6 +67,17 @@
       "operator_name": "晒盐员·韩潮",
       "tide_ledger_id": 2,
       "humidity_source": "manual"
+    },
+    {
+      "pool_code": "ZF-E01",
+      "sampled_at": "2026-12-03T05:30:00Z",
+      "brix_value": 19.6,
+      "surface_temp_c": 27.5,
+      "humidity_pct": 61.0,
+      "refract_source": "manual",
+      "operator_name": "晒盐员·韩潮",
+      "tide_ledger_id": 3,
+      "humidity_source": "manual"
     }
   ],
   "brine_seals": [
@@ -67,6 +88,57 @@
       "sealed_brix": 19.2,
       "witness": "质检·周岚",
       "status": "sealed"
+    },
+    {
+      "seal_code": "SEAL-SB01",
+      "evap_reading_id": 3,
+      "sealed_at": "2026-12-03T06:05:00Z",
+      "sealed_brix": 19.6,
+      "witness": "东门廊闸册·周岚",
+      "status": "sealed"
+    }
+  ],
+  "rubbings": [
+    {
+      "id": 1,
+      "rubbing_code": "saltbrine-01",
+      "seal_id": 2,
+      "evap_reading_id": 3,
+      "pool_code": "ZF-E01",
+      "batch_no": "PB-E01-20261203-A",
+      "imprint_state": "blurred",
+      "patrol_at": "2026-12-03T06:12:00Z",
+      "patrol_officer": "盐务巡检·晨巡",
+      "note": "东门结晶廊见封存拓印模糊，编号 saltbrine-01；化验学徒欲借邻池 ZF-B3 批号重打，被喝止",
+      "status": "recorded",
+      "created_at": "2026-12-03T06:15:00Z"
+    }
+  ],
+  "gate_windows": [
+    {
+      "id": 1,
+      "window_code": "WIN-SB01-0612",
+      "rubbing_code": "saltbrine-01",
+      "opened_at": "2026-12-03T06:18:00Z",
+      "closes_at": "2026-12-03T07:00:00Z",
+      "status": "open",
+      "checker": "",
+      "verified_at": null,
+      "match_result": "pending",
+      "detail_json": "{}"
+    }
+  ],
+  "gate_ledger": [
+    {
+      "id": 1,
+      "entry_no": "GL-EAST-SB01",
+      "window_code": "WIN-SB01-0612",
+      "rubbing_code": "saltbrine-01",
+      "seal_id": 2,
+      "pool_code": "ZF-E01",
+      "cross_batch_no": "PB-E01-20261203-A",
+      "recorder": "东门廊出证闸册",
+      "recorded_at": "2026-12-03T06:20:00Z"
     }
   ],
   "crystal_grades": [

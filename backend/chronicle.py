@@ -40,6 +40,11 @@ class ChronicleService(StoreBindingMixin):
             )["c"],
             "mounds": self.store.fetch_one("SELECT COUNT(*) AS c FROM sb_salt_mound")["c"],
             "ships": self.store.fetch_one("SELECT COUNT(*) AS c FROM sb_shipment")["c"],
+            "rubbings": self.store.fetch_one("SELECT COUNT(*) AS c FROM sb_rubbing")["c"]
+            if self._table_exists("sb_rubbing") else 0,
+            "gate_matched": self.store.fetch_one(
+                "SELECT COUNT(*) AS c FROM sb_gate_window WHERE status='verified' AND match_result='matched'"
+            )["c"] if self._table_exists("sb_gate_window") else 0,
         }
         violations: List[str] = []
         orphan_evap = self.store.fetch_one(
@@ -56,7 +61,41 @@ class ChronicleService(StoreBindingMixin):
         )["c"]
         if unqualified_grades:
             violations.append(f"存在 {unqualified_grades} 张不合格分级证")
+        if self._table_exists("sb_rubbing"):
+            blurred = self.store.fetch_one(
+                "SELECT COUNT(*) AS c FROM sb_rubbing WHERE imprint_state!='clear'"
+            )["c"]
+            if blurred:
+                violations.append(f"东门廊有 {blurred} 张拓印模糊/缺失，核拓印不齐不得出证")
+            rejected_windows = self.store.fetch_one(
+                "SELECT COUNT(*) AS c FROM sb_gate_window WHERE status='rejected'"
+            )["c"]
+            if rejected_windows:
+                violations.append(f"出证闸册有 {rejected_windows} 个同窗核对被拒（批号/池属不符）")
+            sealed_no_gate = self.store.fetch_one(
+                """
+                SELECT COUNT(*) AS c FROM sb_brine_seal s
+                WHERE s.status='sealed'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sb_rubbing r
+                      JOIN sb_gate_window w ON w.rubbing_code=r.rubbing_code
+                      WHERE r.seal_id=s.id AND w.status='verified' AND w.match_result='matched'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sb_crystal_grade g
+                      WHERE g.brine_seal_id=s.id AND g.voided=0
+                  )
+                """
+            )["c"]
+            if sealed_no_gate:
+                violations.append(f"{sealed_no_gate} 个已封存快照尚无齐套拓印闸核且未出证")
         return {"stats": stats, "violations": violations, "healthy": len(violations) == 0}
+
+    def _table_exists(self, name: str) -> bool:
+        row = self.store.fetch_one(
+            "SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        )
+        return bool(row)
 
     def describe_mound(self, mound_id: int) -> Optional[Dict[str, Any]]:
         mound = self.store.fetch_one(

@@ -129,6 +129,44 @@
     return n.toFixed(2) + " 吨";
   }
 
+  function gateStateBadge(state) {
+    const map = {
+      matched: ["sb-badge sb-badge-ok", "同窗已核"],
+      pending_check: ["sb-badge sb-badge-warn", "待同窗核对"],
+      rubbing_blurred: ["sb-badge sb-badge-danger", "拓印模糊"],
+      rubbing_missing: ["sb-badge sb-badge-danger", "拓印缺失"],
+      mismatch: ["sb-badge sb-badge-danger", "批号/池属不符"],
+      not_registered: ["sb-badge sb-badge-danger", "无拓印闸册"],
+    };
+    const pair = map[state] || ["sb-badge sb-badge-warn", state || "未知"];
+    return '<span class="' + pair[0] + '">' + pair[1] + "</span>";
+  }
+
+  function imprintStateBadge(state) {
+    if (state === "clear") return '<span class="sb-badge sb-badge-ok">清晰</span>';
+    if (state === "blurred") return '<span class="sb-badge sb-badge-danger">模糊</span>';
+    if (state === "missing") return '<span class="sb-badge sb-badge-danger">缺失</span>';
+    return state || "—";
+  }
+
+  function gateMatchBadge(row) {
+    if (row && row.gate_match === "matched" && row.window_status === "verified") {
+      return '<span class="sb-badge sb-badge-ok">同窗一致</span>';
+    }
+    if (row && row.window_status === "rejected") {
+      return '<span class="sb-badge sb-badge-danger">核对被拒</span>';
+    }
+    return '<span class="sb-badge sb-badge-warn">未齐套</span>';
+  }
+
+  function setGateStatus(containerId, ok, message) {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    box.className = "sb-gate-status " + (ok ? "sb-gate-ok" : "sb-gate-err");
+    box.textContent = message;
+    box.classList.remove("sb-hidden");
+  }
+
   function renderTable(tbodyId, rows, columns) {
     const tb = document.getElementById(tbodyId);
     if (!tb) return;
@@ -161,6 +199,10 @@
     document.getElementById("sb-stat-unsealed").textContent = data.unsealed_evap_count || 0;
     document.getElementById("sb-stat-yards").textContent = (data.yards || []).length;
     document.getElementById("sb-stat-ships").textContent = (data.recent_shipments || []).length;
+    const gateStat = document.getElementById("sb-stat-gate");
+    if (gateStat) {
+      gateStat.textContent = (data.gate && data.gate.windows_verified) || 0;
+    }
     renderTable("sb-ship-tbody", data.recent_shipments, [
       { key: "ship_code" },
       { key: "consignee" },
@@ -282,8 +324,32 @@
       { key: "pool_code" },
       { key: "sealed_brix" },
       { key: "witness" },
-      { key: "status" },
+      {
+        key: "status",
+        format: function (v) {
+          return v === "sealed"
+            ? '<span class="sb-badge sb-badge-ok">已封存</span>'
+            : '<span class="sb-badge sb-badge-danger">已作废</span>';
+        },
+      },
+      { key: "rubbing_code", format: function (v) { return v || "—"; } },
+      { key: "gate_state", format: function (_v, row) { return gateStateBadge(row.gate_state); } },
     ]);
+    try {
+      const gate = await api("/api/gate/rubbings");
+      renderTable("sb-gate-tbody", gate.items, [
+        { key: "rubbing_code" },
+        { key: "seal_code", format: function (v) { return v || "—"; } },
+        { key: "pool_code" },
+        { key: "batch_no" },
+        { key: "imprint_state", format: function (v) { return imprintStateBadge(v); } },
+        { key: "cross_batch_no", format: function (v) { return v || "—"; } },
+        { key: "gate_match", format: function (_v, row) { return gateMatchBadge(row); } },
+        { key: "note", format: function (v) { return v || "—"; } },
+      ]);
+    } catch (err) {
+      console.error("gate rubbings load failed", err);
+    }
     const unsealed = await api("/api/evap/unsealed");
     const tb = document.getElementById("sb-unsealed-tbody");
     const user = getUser();
@@ -342,13 +408,19 @@
       { key: "seal_code" },
       { key: "grade_class" },
       { key: "net_ton", format: formatTon },
-      { key: "qualified", format: function (v) {
-          return v ? "合格" : "不合格";
-        } },
+      {
+        key: "qualified",
+        format: function (v) {
+          return v
+            ? '<span class="sb-badge sb-badge-ok">合格</span>'
+            : '<span class="sb-badge sb-badge-danger">不合格</span>';
+        },
+      },
     ]);
     const form = document.getElementById("sb-grade-form");
     const user = getUser();
-    if (form && user.role === "writer") {
+    if (form && user.role === "writer" && !form.dataset.sbBound) {
+      form.dataset.sbBound = "1";
       form.addEventListener("submit", async function (ev) {
         ev.preventDefault();
         const fd = new FormData(form);
@@ -360,14 +432,55 @@
               grade_class: fd.get("grade_class"),
               net_ton: parseFloat(fd.get("net_ton")),
               moisture_pct: parseFloat(fd.get("moisture_pct")),
+              rubbing_code: fd.get("rubbing_code") || "",
+              window_code: fd.get("window_code") || "",
             },
           });
-          showAlert("sb-crystal-alert", "正式分级证已签发", false);
+          showAlert("sb-crystal-alert", "正式分级证已签发（拓印与骑缝批号同窗核对齐备）", false);
           pageCrystal();
         } catch (err) {
+          // 闸口拒绝：只亮红灯，绝不显示绿色成功，也不刷新出任何新证行
           showAlert("sb-crystal-alert", err.message, true);
         }
       });
+
+      const gateBtn = document.getElementById("sb-gate-verify-btn");
+      if (gateBtn && !gateBtn.dataset.sbBound) {
+        gateBtn.dataset.sbBound = "1";
+        gateBtn.addEventListener("click", async function () {
+          const fd = new FormData(form);
+          const rubbingCode = (fd.get("rubbing_code") || "").trim();
+          const windowCode = (fd.get("window_code") || "").trim();
+          try {
+            if (windowCode) {
+              const res = await api("/api/gate/window/verify", {
+                method: "POST",
+                body: { window_code: windowCode },
+              });
+              const w = res.item || {};
+              setGateStatus(
+                "sb-crystal-gate-status",
+                true,
+                "同窗核对通过：拓印 " + w.rubbing_code + " 与东门廊骑缝批号一致，可签发正式证。"
+              );
+            } else if (rubbingCode) {
+              const res = await api(
+                "/api/gate/state?rubbing_code=" + encodeURIComponent(rubbingCode)
+              );
+              const item = res.item || {};
+              setGateStatus(
+                "sb-crystal-gate-status",
+                !!item.ready,
+                (item.ready ? "闸态齐套：" : "闸口未齐套：") + (item.message || item.gate_state || "")
+              );
+            } else {
+              setGateStatus("sb-crystal-gate-status", false, "请先填写拓印编号或同窗核对窗口号。");
+            }
+          } catch (err) {
+            setGateStatus("sb-crystal-gate-status", false, "同窗核对被拒：" + (err.message || "核对失败"));
+          }
+        });
+      }
     }
   }
 

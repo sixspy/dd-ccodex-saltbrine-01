@@ -1,9 +1,19 @@
-"""结晶出盐分级证。"""
+"""结晶出盐分级证（sb_f01 · 甲口径）。
+
+正确性口径择【甲】落地，不与乙（影子分级草案簿）混用：
+``issue_formal_grade`` 把「卤度封存齐备性 + 拓印/骑缝批号同窗核对」与
+正式证 INSERT、审计 INSERT 捆进**同一个数据库事务**（同一连接、同一把 store 锁）。
+快照/拓印/窗口/闸册任一不齐，或并发争用触发部分唯一索引，事务整段回滚，
+``sb_crystal_grade`` 正式证表零增、``sb_audit_trail`` 的 issue_grade 零增。
+"""
 from __future__ import annotations
 
+import json
 import secrets
+import sqlite3
 from typing import Any, Dict, List, Optional
 
+from backend.gate_flow import GateLedgerFlow
 from backend.identity import OperatorProfile
 from backend.policy import BrinePolicy, PolicyViolation
 from backend.bindings import StoreBindingMixin
@@ -15,15 +25,28 @@ def _cert_code() -> str:
 
 
 class CrystalGradeFlow(StoreBindingMixin):
-    def __init__(self, store: Optional[SaltbrineStore] = None, policy: Optional[BrinePolicy] = None) -> None:
+    def __init__(
+        self,
+        store: Optional[SaltbrineStore] = None,
+        policy: Optional[BrinePolicy] = None,
+        gate: Optional[GateLedgerFlow] = None,
+    ) -> None:
         super().__init__(store)
         self._policy_override = policy
+        self._gate_override = gate
 
     @property
     def policy(self) -> BrinePolicy:
         if self._policy_override is not None:
             return self._policy_override
         return BrinePolicy(self.store)
+
+    @property
+    def gate(self) -> GateLedgerFlow:
+        if self._gate_override is not None:
+            return self._gate_override
+        # 绑定同一个 store 实例：开证事务与闸判定共用线程连接与 RLock
+        return GateLedgerFlow(self.store)
 
     def list_certs(self, only_qualified: bool = False, limit: int = 60) -> List[Dict[str, Any]]:
         sql = """
@@ -57,41 +80,90 @@ class CrystalGradeFlow(StoreBindingMixin):
         grade_class: str,
         net_ton: float,
         moisture_pct: float,
+        rubbing_code: Optional[str] = None,
+        window_code: Optional[str] = None,
     ) -> Dict[str, Any]:
-        self.policy.assert_sealed_for_grade(brine_seal_id)
+        # 纯指标判定，不写库；不达标直接拒绝（无需回滚）。
         qualified = self.policy.evaluate_grade_quality(moisture_pct, net_ton, grade_class)
         if not qualified:
             raise PolicyViolation(
                 "GRADE_QUALITY",
                 "分级指标未达标，不能签发合格正式分级证",
             )
+
         code = _cert_code()
         issued = self.store.now_iso()
-        cid = self.store.execute(
-            """
-            INSERT INTO sb_crystal_grade(
-                cert_code, brine_seal_id, grade_class, net_ton, moisture_pct,
-                issued_at, issuer, qualified, voided
-            ) VALUES (?,?,?,?,?,?,?,1,0)
-            """,
-            (
-                code,
-                brine_seal_id,
-                grade_class,
-                net_ton,
-                moisture_pct,
-                issued,
-                actor.display_name,
-            ),
-        )
-        self.store.audit(
-            "issue_grade",
-            "crystal_grade",
-            cid,
-            actor.username,
-            {"cert_code": code, "grade_class": grade_class, "net_ton": net_ton},
-        )
-        return self.get_cert(cid) or {}
+        cid: Optional[int] = None
+        try:
+            with self.store.transaction() as conn:
+                # 1) 闸口齐备性在同一事务连接内复检（甲：开证与齐备性捆事务）
+                gate_ctx = self.gate.assert_complete_for_issue(
+                    conn, brine_seal_id, rubbing_code, window_code
+                )
+                # 2) 活跃正式证去重（应用层先挡一次；部分唯一索引兜底跨会话/跨进程）
+                prior = conn.execute(
+                    """
+                    SELECT id FROM sb_crystal_grade
+                    WHERE brine_seal_id=? AND voided=0
+                    """,
+                    (brine_seal_id,),
+                ).fetchone()
+                if prior:
+                    raise PolicyViolation(
+                        "GRADE_DUP", "该封存快照已关联未作废分级证，证闸拒绝重复开证"
+                    )
+                # 3) 正式证 INSERT（与判定同事务）
+                cur = conn.execute(
+                    """
+                    INSERT INTO sb_crystal_grade(
+                        cert_code, brine_seal_id, grade_class, net_ton, moisture_pct,
+                        issued_at, issuer, qualified, voided
+                    ) VALUES (?,?,?,?,?,?,?,1,0)
+                    """,
+                    (
+                        code,
+                        brine_seal_id,
+                        grade_class,
+                        net_ton,
+                        moisture_pct,
+                        issued,
+                        actor.display_name,
+                    ),
+                )
+                cid = int(cur.lastrowid or 0)
+                # 4) 审计同事务写入：事务回滚则审计一并消失
+                conn.execute(
+                    """
+                    INSERT INTO sb_audit_trail(
+                        action, entity, entity_id, actor, detail_json, logged_at
+                    ) VALUES ('issue_grade','crystal_grade',?,?,?,?)
+                    """,
+                    (
+                        cid,
+                        actor.username,
+                        json.dumps(
+                            {
+                                "cert_code": code,
+                                "grade_class": grade_class,
+                                "net_ton": net_ton,
+                                "rubbing_code": gate_ctx["rubbing"]["rubbing_code"],
+                                "window_code": gate_ctx["window"]["window_code"],
+                                "cross_batch_no": gate_ctx["ledger"]["cross_batch_no"],
+                                "gate_state": "matched",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        issued,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            # 部分唯一索引 ux_sb_grade_active_seal 兜底：双会话/多进程争用仅一成
+            raise PolicyViolation(
+                "GATE_RACE",
+                "证闸并发争用：同一封存快照仅允许一张未作废正式分级证",
+            ) from exc
+
+        return self.get_cert(cid or 0) or {}
 
     def try_draft_without_seal(
         self,
@@ -101,7 +173,10 @@ class CrystalGradeFlow(StoreBindingMixin):
         net_ton: float,
         moisture_pct: float,
     ) -> Dict[str, Any]:
-        """仅用于前端演示被挡路径；绝不写入未封存快照的分级证。"""
+        """仅用于前端演示被挡路径；绝不写入未封存/未核拓印快照的分级证。
+
+        甲口径下没有影子草案簿：缺少闸链时直接由开证事务回滚拒绝。
+        """
         seal = self.store.fetch_one("SELECT status FROM sb_brine_seal WHERE id=?", (brine_seal_id,))
         if not seal:
             raise PolicyViolation("SEAL_MISSING", "快照不存在")

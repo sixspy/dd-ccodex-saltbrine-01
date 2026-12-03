@@ -109,6 +109,30 @@ def test_full_chain_extension(client):
     seal = c.post("/api/seal/create", json={"evap_reading_id": evap_id})
     assert seal.status_code == 200
     seal_id = seal.json()["item"]["id"]
+    # sb_f01 甲口径：正式开证前必须完成 拓印登记 -> 同窗开窗 -> 骑缝批号记册 -> 同窗核对
+    gate = c.post(
+        "/api/gate/rubbing",
+        json={
+            "rubbing_code": "saltbrine-chain-ext",
+            "batch_no": "PB-CHAIN-EXT-01",
+            "pool_code": "NC-B9-EV",
+            "imprint_state": "clear",
+            "seal_id": seal_id,
+        },
+    )
+    assert gate.status_code == 200, gate.text
+    win = c.post(
+        "/api/gate/window/open",
+        json={"rubbing_code": "saltbrine-chain-ext", "window_code": "WIN-CHAIN-EXT"},
+    )
+    assert win.status_code == 200, win.text
+    cross = c.post(
+        "/api/gate/ledger/cross-batch",
+        json={"window_code": "WIN-CHAIN-EXT", "cross_batch_no": "PB-CHAIN-EXT-01"},
+    )
+    assert cross.status_code == 200, cross.text
+    verify = c.post("/api/gate/window/verify", json={"window_code": "WIN-CHAIN-EXT"})
+    assert verify.status_code == 200, verify.text
     grade = c.post(
         "/api/crystal/issue",
         json={
@@ -116,9 +140,11 @@ def test_full_chain_extension(client):
             "grade_class": "优级",
             "net_ton": 15,
             "moisture_pct": 0.18,
+            "rubbing_code": "saltbrine-chain-ext",
+            "window_code": "WIN-CHAIN-EXT",
         },
     )
-    assert grade.status_code == 200
+    assert grade.status_code == 200, grade.text
     cert_id = grade.json()["item"]["id"]
     mound = c.post(
         "/api/mound/stack",

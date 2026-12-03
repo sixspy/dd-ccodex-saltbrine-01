@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from backend.brine_seal_flow import BrineSealFlow
 from backend.crystal_flow import CrystalGradeFlow
 from backend.evaporate_flow import EvaporateReadingFlow
+from backend.gate_flow import GateLedgerFlow
 from backend.humidity_stub import get_humidity_stub
 from backend.identity import IdentityService, SessionTicket
 from backend.mound_flow import SaltMoundFlow
@@ -35,6 +36,7 @@ tide_flow = TideLedgerFlow()
 evap_flow = EvaporateReadingFlow()
 seal_flow = BrineSealFlow()
 crystal_flow = CrystalGradeFlow()
+gate_flow = GateLedgerFlow()
 mound_flow = SaltMoundFlow()
 ship_flow = ShipmentFlow()
 resource_mutex = ResourceMutex()
@@ -108,6 +110,35 @@ class GradeBody(BaseModel):
     grade_class: str
     net_ton: float
     moisture_pct: float
+    rubbing_code: Optional[str] = None
+    window_code: Optional[str] = None
+
+
+class GateRubbingBody(BaseModel):
+    rubbing_code: str
+    batch_no: str
+    pool_code: str
+    imprint_state: str = "clear"
+    seal_id: Optional[int] = None
+    evap_reading_id: Optional[int] = None
+    patrol_at: Optional[str] = None
+    patrol_officer: str = ""
+    note: str = ""
+
+
+class GateWindowOpenBody(BaseModel):
+    rubbing_code: str
+    window_code: Optional[str] = None
+
+
+class GateCrossBatchBody(BaseModel):
+    window_code: str
+    cross_batch_no: str
+    pool_code: Optional[str] = None
+
+
+class GateVerifyBody(BaseModel):
+    window_code: str
 
 
 class MoundBody(BaseModel):
@@ -200,6 +231,7 @@ def dashboard_summary(_: SessionTicket = Depends(require_reader)) -> Dict[str, A
         "yards": yards,
         "recent_shipments": recent_ships,
         "active_locks": locks,
+        "gate": gate_flow.overview(),
     }
 
 
@@ -299,10 +331,88 @@ def crystal_issue(body: GradeBody, ticket: SessionTicket = Depends(require_write
             body.grade_class,
             body.net_ton,
             body.moisture_pct,
+            rubbing_code=(body.rubbing_code or None),
+            window_code=(body.window_code or None),
         )
     except PolicyViolation as e:
         raise policy_to_http(e) from e
     return {"item": row}
+
+
+@app.get("/api/gate/rubbings")
+def gate_rubbings(_: SessionTicket = Depends(require_reader)):
+    return {"items": gate_flow.list_rubbings()}
+
+
+@app.get("/api/gate/ledger")
+def gate_ledger_list(_: SessionTicket = Depends(require_reader)):
+    return {"items": gate_flow.list_ledger()}
+
+
+@app.get("/api/gate/state")
+def gate_state(
+    seal_id: Optional[int] = None,
+    rubbing_code: Optional[str] = None,
+    window_code: Optional[str] = None,
+    _: SessionTicket = Depends(require_reader),
+):
+    return {"item": gate_flow.gate_state_for(
+        seal_id=seal_id, rubbing_code=rubbing_code, window_code=window_code
+    )}
+
+
+@app.post("/api/gate/rubbing")
+def gate_rubbing_register(body: GateRubbingBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        row = gate_flow.register_rubbing(
+            ticket.operator,
+            rubbing_code=body.rubbing_code,
+            batch_no=body.batch_no,
+            pool_code=body.pool_code,
+            imprint_state=body.imprint_state,
+            seal_id=body.seal_id,
+            evap_reading_id=body.evap_reading_id,
+            patrol_at=body.patrol_at,
+            patrol_officer=body.patrol_officer,
+            note=body.note,
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": row}
+
+
+@app.post("/api/gate/window/open")
+def gate_window_open(body: GateWindowOpenBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        row = gate_flow.open_window(
+            ticket.operator, body.rubbing_code, body.window_code
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": row}
+
+
+@app.post("/api/gate/ledger/cross-batch")
+def gate_cross_batch(body: GateCrossBatchBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        row = gate_flow.record_cross_batch(
+            ticket.operator,
+            body.window_code,
+            body.cross_batch_no,
+            body.pool_code,
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": row}
+
+
+@app.post("/api/gate/window/verify")
+def gate_window_verify(body: GateVerifyBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        row = gate_flow.verify_window(ticket.operator, body.window_code)
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": row, "matched": True}
 
 
 @app.get("/api/mound/list")

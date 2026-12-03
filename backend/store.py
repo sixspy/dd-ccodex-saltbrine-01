@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _THREAD_LOCAL = threading.local()
 
 DEFAULT_DB_ENV = "SALTBRINE_DB"
@@ -27,10 +27,11 @@ def resolve_db_path() -> str:
 
 
 def _connect(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False)
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
 
@@ -184,6 +185,78 @@ class SaltbrineStore:
                 conn.execute(
                     "ALTER TABLE sb_evap_reading ADD COLUMN humidity_source TEXT NOT NULL DEFAULT 'manual'"
                 )
+        if from_ver < 4:
+            # sb_f01：东门结晶廊拓印 + 同窗核对窗口 + 出证闸册（骑缝批号）
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sb_rubbing (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rubbing_code TEXT NOT NULL UNIQUE,
+                    seal_id INTEGER,
+                    evap_reading_id INTEGER,
+                    pool_code TEXT NOT NULL,
+                    batch_no TEXT NOT NULL,
+                    imprint_state TEXT NOT NULL DEFAULT 'clear'
+                        CHECK(imprint_state IN ('clear','blurred','missing')),
+                    patrol_at TEXT NOT NULL,
+                    patrol_officer TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'recorded'
+                        CHECK(status IN ('recorded','verified','rejected')),
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id),
+                    FOREIGN KEY(evap_reading_id) REFERENCES sb_evap_reading(id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sb_gate_window (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    window_code TEXT NOT NULL UNIQUE,
+                    rubbing_code TEXT NOT NULL,
+                    opened_at TEXT NOT NULL,
+                    closes_at TEXT,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open','verified','closed','rejected')),
+                    checker TEXT NOT NULL DEFAULT '',
+                    verified_at TEXT,
+                    match_result TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(match_result IN ('pending','matched','mismatch')),
+                    detail_json TEXT NOT NULL DEFAULT '{}'
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sb_gate_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_no TEXT NOT NULL UNIQUE,
+                    window_code TEXT NOT NULL,
+                    rubbing_code TEXT NOT NULL,
+                    seal_id INTEGER,
+                    pool_code TEXT NOT NULL DEFAULT '',
+                    cross_batch_no TEXT NOT NULL,
+                    recorder TEXT NOT NULL DEFAULT '',
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id)
+                )
+                """
+            )
+            # 证闸争用兜底：同一快照至多一张未作废正式证（跨进程/双会话硬约束）
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_sb_grade_active_seal
+                    ON sb_crystal_grade(brine_seal_id) WHERE voided=0
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rubbing_seal ON sb_rubbing(seal_id)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gate_window_rubbing ON sb_gate_window(rubbing_code)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gate_ledger_window ON sb_gate_ledger(window_code)"
+            )
         if from_ver < 2:
             conn.executescript(
                 """
@@ -243,6 +316,12 @@ class SaltbrineStore:
             counts["evap_readings"] = evap_count
             seal_count = self._seed_seal(conn, payload.get("brine_seals", []))
             counts["brine_seals"] = seal_count
+            rubbing_count = self._seed_rubbings(conn, payload.get("rubbings", []))
+            counts["rubbings"] = rubbing_count
+            window_count = self._seed_gate_windows(conn, payload.get("gate_windows", []))
+            counts["gate_windows"] = window_count
+            ledger_count = self._seed_gate_ledger(conn, payload.get("gate_ledger", []))
+            counts["gate_ledger"] = ledger_count
             grade_count = self._seed_grade(conn, payload.get("crystal_grades", []))
             counts["crystal_grades"] = grade_count
             mound_count = self._seed_mound(conn, payload.get("salt_mounds", []))
@@ -340,6 +419,85 @@ class SaltbrineStore:
                     row["sealed_brix"],
                     row["witness"],
                     row.get("status", "sealed"),
+                ),
+            )
+            n += 1
+        return n
+
+    def _seed_rubbings(self, conn: sqlite3.Connection, rows: Iterable[Dict]) -> int:
+        n = 0
+        for row in rows:
+            conn.execute(
+                """
+                INSERT INTO sb_rubbing(
+                    id, rubbing_code, seal_id, evap_reading_id, pool_code, batch_no,
+                    imprint_state, patrol_at, patrol_officer, note, status, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    row.get("id"),
+                    row["rubbing_code"],
+                    row.get("seal_id"),
+                    row.get("evap_reading_id"),
+                    row["pool_code"],
+                    row["batch_no"],
+                    row.get("imprint_state", "clear"),
+                    row.get("patrol_at", self.now_iso()),
+                    row.get("patrol_officer", ""),
+                    row.get("note", ""),
+                    row.get("status", "recorded"),
+                    row.get("created_at", self.now_iso()),
+                ),
+            )
+            n += 1
+        return n
+
+    def _seed_gate_windows(self, conn: sqlite3.Connection, rows: Iterable[Dict]) -> int:
+        n = 0
+        for row in rows:
+            conn.execute(
+                """
+                INSERT INTO sb_gate_window(
+                    id, window_code, rubbing_code, opened_at, closes_at, status,
+                    checker, verified_at, match_result, detail_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    row.get("id"),
+                    row["window_code"],
+                    row["rubbing_code"],
+                    row.get("opened_at", self.now_iso()),
+                    row.get("closes_at"),
+                    row.get("status", "open"),
+                    row.get("checker", ""),
+                    row.get("verified_at"),
+                    row.get("match_result", "pending"),
+                    row.get("detail_json", "{}"),
+                ),
+            )
+            n += 1
+        return n
+
+    def _seed_gate_ledger(self, conn: sqlite3.Connection, rows: Iterable[Dict]) -> int:
+        n = 0
+        for row in rows:
+            conn.execute(
+                """
+                INSERT INTO sb_gate_ledger(
+                    id, entry_no, window_code, rubbing_code, seal_id, pool_code,
+                    cross_batch_no, recorder, recorded_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    row.get("id"),
+                    row["entry_no"],
+                    row["window_code"],
+                    row["rubbing_code"],
+                    row.get("seal_id"),
+                    row.get("pool_code", ""),
+                    row["cross_batch_no"],
+                    row.get("recorder", ""),
+                    row.get("recorded_at", self.now_iso()),
                 ),
             )
             n += 1
